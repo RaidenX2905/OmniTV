@@ -1376,25 +1376,24 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                 context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
             }
             var showQrPairing by remember { mutableStateOf(false) }
+            var qrRetryCount by remember { mutableIntStateOf(0) }
+            var pendingPhoneUrl by remember { mutableStateOf<String?>(null) }
             var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
             var pairingUrlText by remember { mutableStateOf<String?>(null) }
             var pairingError by remember { mutableStateOf<String?>(null) }
             var pairingServer by remember { mutableStateOf<app.omnitv.pairing.LocalPairingServer?>(null) }
 
-            DisposableEffect(showQrPairing) {
+            DisposableEffect(showQrPairing, qrRetryCount) {
                 if (showQrPairing) {
                     pairingError = null
                     val srv = app.omnitv.pairing.LocalPairingServer(
                         scope = coroutineScope,
                         onUrlReceived = { receivedUrl ->
-                            draftUrl = receivedUrl
-                            playlistUrl = receivedUrl
+                            pendingPhoneUrl = receivedUrl
                             showQrPairing = false
-                            showUrlDialog = false
-                            loadM3u(receivedUrl)
                         },
                         onExpired = {
-                            pairingError = "QR session expired (5 min). Tap Retry to generate a new code."
+                            pairingError = "QR session expired (5 min). Tap Retry QR."
                             qrBitmap = null
                         },
                         onError = { msg ->
@@ -1427,7 +1426,11 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                 },
                 title = {
                     Text(
-                        if (showQrPairing) "Scan with Phone" else "Configure Playlist",
+                        when {
+                            pendingPhoneUrl != null -> "Confirm Playlist URL"
+                            showQrPairing -> "Scan with Phone"
+                            else -> "Configure Playlist"
+                        },
                         color = OmniGlass.TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = if (isCompact) 18.sp else 20.sp
@@ -1441,7 +1444,14 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                     ) {
-                        if (showQrPairing) {
+                        if (pendingPhoneUrl != null) {
+                            Text(
+                                "Received playlist URL from phone:\n${pendingPhoneUrl}\n\nLoad this playlist on TV?",
+                                color = OmniGlass.TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else if (showQrPairing) {
                             val bmp = qrBitmap
                             if (bmp != null) {
                                 androidx.compose.foundation.Image(
@@ -1467,6 +1477,12 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                                     color = Color(0xFFFF6B6B),
                                     fontSize = 13.sp
                                 )
+                                OutlinedButton(
+                                    onClick = { qrRetryCount++ },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Retry QR", color = OmniGlass.AccentNeon, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         } else {
                             Text(
@@ -1504,7 +1520,22 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                     }
                 },
                 confirmButton = {
-                    if (showQrPairing) {
+                    if (pendingPhoneUrl != null) {
+                        Button(
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = OmniGlass.AccentNeon),
+                            onClick = {
+                                val target = pendingPhoneUrl?.trim().orEmpty()
+                                draftUrl = target
+                                playlistUrl = target
+                                pendingPhoneUrl = null
+                                showUrlDialog = false
+                                loadM3u(target)
+                            }
+                        ) {
+                            Text("Load Playlist", color = OmniGlass.TextDark, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (showQrPairing) {
                         Button(
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = OmniGlass.AccentNeon),

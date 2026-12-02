@@ -11,8 +11,11 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.net.URLDecoder
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Temporary local HTTP server for TV QR playlist pairing.
@@ -29,6 +32,10 @@ class LocalPairingServer(
 ) {
     companion object {
         private const val MAX_BODY_BYTES = 4096
+        private const val MAX_HEADERS = 32
+        private const val MAX_HEADER_LINE_LEN = 2048
+        private const val RATE_WINDOW_MS = 10_000L
+        private const val MAX_REQUESTS_PER_WINDOW = 20
 
         fun findLocalIpv4Address(): String? {
             return try {
@@ -51,17 +58,23 @@ class LocalPairingServer(
 
         fun isValidPlaylistUrl(url: String): Boolean {
             val trimmed = url.trim()
-            if (trimmed.isEmpty() || trimmed.length > 2048) return false
-            val lower = trimmed.lowercase()
-            return (lower.startsWith("http://") || lower.startsWith("https://")) &&
-                trimmed.length > 10 &&
-                !trimmed.contains(" ")
+            if (trimmed.isEmpty() || trimmed.length > 2048 || trimmed.any { it.isISOControl() }) return false
+            return try {
+                val uri = URI(trimmed)
+                val scheme = uri.scheme?.lowercase()
+                (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var timeoutJob: Job? = null
+    private val activeSockets = java.util.Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
+    private val rateMap = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val consumed = AtomicBoolean(false)
     @Volatile
     private var isStopped = false
     @Volatile
@@ -114,70 +127,107 @@ class LocalPairingServer(
         }
     }
 
+    private fun isRateLimited(ip: String): Boolean {
+        val now = System.currentTimeMillis()
+        val queue = rateMap.getOrPut(ip) { ArrayDeque() }
+        synchronized(queue) {
+            while (queue.isNotEmpty() && now - queue.first() > RATE_WINDOW_MS) {
+                queue.removeFirst()
+            }
+            if (queue.size >= MAX_REQUESTS_PER_WINDOW) return true
+            queue.addLast(now)
+            return false
+        }
+    }
+
     private fun handleClient(client: Socket) {
-        client.use { sock ->
-            sock.soTimeout = 5000
-            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
-            val parts = requestLine.split(" ")
-            if (parts.size < 2) return
-            val method = parts[0].uppercase()
-            val path = parts[1]
+        activeSockets.add(client)
+        try {
+            client.use { sock ->
+                sock.soTimeout = 5000
+                val clientIp = sock.inetAddress?.hostAddress ?: "unknown"
+                if (isRateLimited(clientIp)) {
+                    sendResponse(sock, 429, "text/plain", "Too many requests.")
+                    return
+                }
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                val requestLine = reader.readLine() ?: return
+                if (requestLine.length > MAX_HEADER_LINE_LEN) {
+                    sendResponse(sock, 413, "text/plain", "Request line too long.")
+                    return
+                }
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val path = parts[1]
 
-            var contentLength = 0
-            while (true) {
-                val header = reader.readLine() ?: break
-                if (header.isEmpty()) break
-                if (header.startsWith("Content-Length:", ignoreCase = true)) {
-                    contentLength = header.substringAfter(":").trim().toIntOrNull() ?: 0
+                var contentLength = 0
+                var headerCount = 0
+                while (true) {
+                    val header = reader.readLine() ?: break
+                    if (header.isEmpty()) break
+                    headerCount++
+                    if (headerCount > MAX_HEADERS || header.length > MAX_HEADER_LINE_LEN) {
+                        sendResponse(sock, 413, "text/plain", "Headers too large.")
+                        return
+                    }
+                    if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                        contentLength = header.substringAfter(":").trim().toIntOrNull() ?: 0
+                    }
+                }
+
+                if (System.currentTimeMillis() > expiresAtMs || consumed.get()) {
+                    sendResponse(sock, 410, "text/plain", "Pairing session expired or already used.")
+                    return
+                }
+
+                if (method == "GET" && path.startsWith("/")) {
+                    val queryToken = path.substringAfter("t=", "")
+                    if (queryToken != token) {
+                        sendResponse(sock, 403, "text/plain", "Invalid pairing token.")
+                        return
+                    }
+                    sendResponse(sock, 200, "text/html; charset=utf-8", buildHtmlPage(token))
+                } else if (method == "POST" && path == "/submit") {
+                    if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
+                        sendResponse(sock, 413, "text/plain", "Request too large or empty.")
+                        return
+                    }
+                    val buf = CharArray(contentLength)
+                    var read = 0
+                    while (read < contentLength) {
+                        val r = reader.read(buf, read, contentLength - read)
+                        if (r == -1) break
+                        read += r
+                    }
+                    val body = String(buf, 0, read)
+                    val params = parseFormBody(body)
+                    if (params["token"] != token) {
+                        sendResponse(sock, 403, "text/plain", "Invalid pairing token.")
+                        return
+                    }
+                    val submittedUrl = params["url"]?.trim().orEmpty()
+                    if (!isValidPlaylistUrl(submittedUrl)) {
+                        sendResponse(sock, 400, "text/html; charset=utf-8",
+                            buildHtmlPage(token, error = "Invalid URL. Must start with http:// or https://"))
+                        return
+                    }
+                    if (!consumed.compareAndSet(false, true)) {
+                        sendResponse(sock, 410, "text/plain", "Pairing session already used.")
+                        return
+                    }
+                    sendResponse(sock, 200, "text/html; charset=utf-8",
+                        "<!doctype html><html><body style='font-family:sans-serif;background:#111;color:#fff;text-align:center;padding:40px'><h2>Sent to OmniTV</h2><p>Confirm on your TV screen.</p></body></html>")
+                    stop()
+                    scope.launch(Dispatchers.Main) {
+                        onUrlReceived(submittedUrl)
+                    }
+                } else {
+                    sendResponse(sock, 404, "text/plain", "Not found")
                 }
             }
-
-            if (System.currentTimeMillis() > expiresAtMs) {
-                sendResponse(sock, 410, "text/plain", "Pairing session expired.")
-                return
-            }
-
-            if (method == "GET" && path.startsWith("/")) {
-                val queryToken = path.substringAfter("t=", "")
-                if (queryToken != token) {
-                    sendResponse(sock, 403, "text/plain", "Invalid pairing token.")
-                    return
-                }
-                sendResponse(sock, 200, "text/html; charset=utf-8", buildHtmlPage(token))
-            } else if (method == "POST" && path == "/submit") {
-                if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
-                    sendResponse(sock, 413, "text/plain", "Request too large or empty.")
-                    return
-                }
-                val buf = CharArray(contentLength)
-                var read = 0
-                while (read < contentLength) {
-                    val r = reader.read(buf, read, contentLength - read)
-                    if (r == -1) break
-                    read += r
-                }
-                val body = String(buf, 0, read)
-                val params = parseFormBody(body)
-                if (params["token"] != token) {
-                    sendResponse(sock, 403, "text/plain", "Invalid pairing token.")
-                    return
-                }
-                val submittedUrl = params["url"]?.trim().orEmpty()
-                if (!isValidPlaylistUrl(submittedUrl)) {
-                    sendResponse(sock, 400, "text/html; charset=utf-8",
-                        buildHtmlPage(token, error = "Invalid URL. Must start with http:// or https://"))
-                    return
-                }
-                sendResponse(sock, 200, "text/html; charset=utf-8",
-                    "<!doctype html><html><body style='font-family:sans-serif;background:#111;color:#fff;text-align:center;padding:40px'><h2>Sent to OmniTV</h2><p>You can close this tab.</p></body></html>")
-                stop()
-                scope.launch(Dispatchers.Main) {
-                    onUrlReceived(submittedUrl)
-                }
-            } else {
-                sendResponse(sock, 404, "text/plain", "Not found")
-            }
+        } finally {
+            activeSockets.remove(client)
         }
     }
 
@@ -202,6 +252,7 @@ class LocalPairingServer(
             404 -> "Not Found"
             410 -> "Gone"
             413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
             else -> "Error"
         }
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
@@ -245,6 +296,8 @@ class LocalPairingServer(
         timeoutJob = null
         acceptJob?.cancel()
         acceptJob = null
+        activeSockets.forEach { try { it.close() } catch (_: Exception) {} }
+        activeSockets.clear()
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
     }
