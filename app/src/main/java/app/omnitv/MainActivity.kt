@@ -381,62 +381,8 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
             isLoadingPlaylist = true
             playlistLoadError = null
         }
-        coroutineScope.launch {
         playlistLoadJob = coroutineScope.launch {
             try {
-                val parsedChannels = withContext(Dispatchers.IO) {
-                    val key = playlistKeyFor(urlStr)
-                    val cacheFile = playlistCacheFileFor(urlStr)
-                    val etagFile = playlistEtagFileFor(urlStr)
-                    val lastModFile = playlistLastModFileFor(urlStr)
-
-                    val conn = URL(urlStr).openConnection() as HttpURLConnection
-                    conn.connectTimeout = 8000
-                    conn.readTimeout = 12000
-                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (OmniTV Universal)")
-                    // ETag / conditional refresh isolated per playlist URL
-                    if (etagFile.exists()) conn.setRequestProperty("If-None-Match", etagFile.readText().trim())
-                    if (lastModFile.exists()) conn.setRequestProperty("If-Modified-Since", lastModFile.readText().trim())
-                    
-                    conn.connect()
-                    val responseCode = conn.responseCode
-                    if (responseCode == 304 && cacheFile.exists() && cacheFile.length() > 0) {
-                        // HTTP 304 Not Modified: reuse URL-isolated cached channels safely
-                        M3uParser.parse(cacheFile.inputStream(), 1L).channels
-                    } else if (responseCode in 200..299) {
-                        // Check content-length header if provided (max 40 MB)
-                        val contentLength = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
-                        if (contentLength > 40 * 1024 * 1024) {
-                            throw IllegalStateException("Playlist exceeds 40MB limit")
-                        }
-                        conn.getHeaderField("ETag")?.let { etagFile.writeText(it) }
-                        conn.getHeaderField("Last-Modified")?.let { lastModFile.writeText(it) }
-
-                        // Bound reading up to 40 MB to protect memory on low-end hardware
-                        val maxBytes = 40 * 1024 * 1024
-                        val buffer = java.io.ByteArrayOutputStream()
-                        val chunk = ByteArray(8192)
-                        var totalRead = 0
-                        conn.inputStream.use { stream ->
-                            while (true) {
-                                val r = stream.read(chunk)
-                                if (r == -1) break
-                                totalRead += r
-                                if (totalRead > maxBytes) {
-                                    throw IllegalStateException("Playlist exceeds 40MB limit")
-                                }
-                                buffer.write(chunk, 0, r)
-                            }
-                        }
-                        val bytes = buffer.toByteArray()
-                        val text = bytes.toString(Charsets.UTF_8)
-                        try { cacheFile.writeBytes(bytes) } catch (_: Exception) {}
-                        val res = M3uParser.parseCached(key, text, 1L)
-                        res.channels
-                    } else {
-                        throw java.io.IOException("HTTP $responseCode from server")
-                    }
-                }
                 val parsedChannels = playlistRepository.fetchAndParse(urlStr).channels
                 if (parsedChannels.isNotEmpty()) {
                     channels = parsedChannels
@@ -453,10 +399,6 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                         activeChannelIndex = targetIdx
                     }
                     playerError = null
-                } else {
-                    if (channels.isEmpty()) {
-                        playlistLoadError = "Playlist contains 0 playable channels."
-                    }
                 } else if (channels.isEmpty()) {
                     playlistLoadError = "Playlist contains 0 playable channels."
                 }
@@ -474,26 +416,6 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
 
     LaunchedEffect(Unit) {
         if (playlistUrl.isNotBlank()) {
-            val cacheFile = playlistCacheFileFor(playlistUrl)
-            // Instant startup from isolated disk cache
-            withContext(Dispatchers.IO) {
-                if (cacheFile.exists() && cacheFile.length() > 0) {
-                    try {
-                        val cachedRes = M3uParser.parse(cacheFile.inputStream(), 1L)
-                        if (cachedRes.channels.isNotEmpty()) {
-                            withContext(Dispatchers.Main) {
-                                channels = cachedRes.channels
-                                val savedChannelUrl = prefs.getString("last_channel_url", null)
-                                val targetIdx = if (savedChannelUrl != null) {
-                                    val found = cachedRes.channels.indexOfFirst { it.streamUrl == savedChannelUrl }
-                                    if (found >= 0) found else prefs.getInt("last_channel_index", 0).coerceIn(cachedRes.channels.indices)
-                                } else {
-                                    prefs.getInt("last_channel_index", 0).coerceIn(cachedRes.channels.indices)
-                                }
-                                activeChannelIndex = targetIdx
-                            }
-                        }
-                    } catch (_: Exception) {}
             val cachedRes = playlistRepository.loadFromCache(playlistUrl)
             if (cachedRes != null && cachedRes.channels.isNotEmpty()) {
                 channels = cachedRes.channels
