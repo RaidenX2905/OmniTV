@@ -1,0 +1,20 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild
+.cxx
+*.apk
+!OmniTV-latest.apk
+*.aab
+*.keystore
+!debug.keystore
+
+.claude/
+.vscode/
+
+# Kotlin compiler transient logs
+.kotlin/
