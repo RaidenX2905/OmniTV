@@ -82,4 +82,25 @@ class OmniTvRegressionTest {
             .isGreaterThan(AdaptiveAudioNormalizer.LIMITER_THRESHOLD)
         assertThat(AdaptiveAudioNormalizer.LIMITER_CEILING).isLessThan(32767.0f)
     }
+
+    @Test
+    fun qrCodeGenerator_encodesPairingUrlWithFinderPatterns() {
+        val url = "http://192.168.1.50:45123/?t=0123456789abcdef0123456789abcdef"
+        val matrix = app.omnitv.pairing.QrCodeGenerator.encode(url)
+        assertThat(matrix.size).isAtLeast(25)
+        // Top-left finder pattern center (3,3) must be black
+        assertThat(matrix.get(3, 3)).isTrue()
+        // Top-right finder pattern center (size-4, 3) must be black
+        assertThat(matrix.get(matrix.size - 4, 3)).isTrue()
+        // Bottom-left finder pattern center (3, size-4) must be black
+        assertThat(matrix.get(3, matrix.size - 4)).isTrue()
+    }
+
+    @Test
+    fun localPairingServer_validatesUrls() {
+        assertThat(app.omnitv.pairing.LocalPairingServer.isValidPlaylistUrl("https://example.com/list.m3u8")).isTrue()
+        assertThat(app.omnitv.pairing.LocalPairingServer.isValidPlaylistUrl("http://192.168.1.10:8080/tv.m3u")).isTrue()
+        assertThat(app.omnitv.pairing.LocalPairingServer.isValidPlaylistUrl("javascript:alert(1)")).isFalse()
+        assertThat(app.omnitv.pairing.LocalPairingServer.isValidPlaylistUrl("")).isFalse()
+    }
 }

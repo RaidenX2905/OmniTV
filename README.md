@@ -6,7 +6,9 @@
 
 Lightweight, fast IPTV player for Android phones, tablets, and Android TV (minSdk 23, targetSdk 35) built with Kotlin, Jetpack Compose, and AndroidX Media3.
 
-## Highlights (v1.0.5)
+## Highlights (v1.0.6)
+
+- **TV QR Playlist Setup (`QrCodeGenerator`, `LocalPairingServer`)**: Android TV / Google TV / Fire TV only — **Enter using phone** in the playlist dialog starts a temporary local HTTP server with a random single-use token (5-minute expiry, 4 KB request limit, local-network only, no cloud/accounts) and displays a QR code so you can paste and send your M3U URL from your phone browser. Note: local HTTP pairing is unencrypted on your LAN.
 
 - **Authoritative Playback Controller (`PlaybackController`)**: Single debounced channel-switching path with cancellation of stale requests, real stall detection (buffer + download progress), bounded retries with exponential backoff, jitter, and `Retry-After` support.
 - **Typed Error Classification (`ErrorClassifier`)**: Uses Media3 `PlaybackException` error codes and typed network/HTTP exceptions, preventing endless fallback cycling and surfacing actionable errors when recovery is exhausted.

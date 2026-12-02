@@ -55,6 +55,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1371,11 +1372,62 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
         // Playlist URL Dialog
         if (showUrlDialog) {
             var draftUrl by remember(playlistUrl) { mutableStateOf(playlistUrl) }
+            val isTvDevice = remember {
+                context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+            }
+            var showQrPairing by remember { mutableStateOf(false) }
+            var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+            var pairingUrlText by remember { mutableStateOf<String?>(null) }
+            var pairingError by remember { mutableStateOf<String?>(null) }
+            var pairingServer by remember { mutableStateOf<app.omnitv.pairing.LocalPairingServer?>(null) }
+
+            DisposableEffect(showQrPairing) {
+                if (showQrPairing) {
+                    pairingError = null
+                    val srv = app.omnitv.pairing.LocalPairingServer(
+                        scope = coroutineScope,
+                        onUrlReceived = { receivedUrl ->
+                            draftUrl = receivedUrl
+                            playlistUrl = receivedUrl
+                            showQrPairing = false
+                            showUrlDialog = false
+                            loadM3u(receivedUrl)
+                        },
+                        onExpired = {
+                            pairingError = "QR session expired (5 min). Tap Retry to generate a new code."
+                            qrBitmap = null
+                        },
+                        onError = { msg ->
+                            pairingError = msg
+                            qrBitmap = null
+                        }
+                    )
+                    val url = srv.start()
+                    if (url != null) {
+                        pairingServer = srv
+                        pairingUrlText = url
+                        qrBitmap = try {
+                            app.omnitv.pairing.QrCodeGenerator.toBitmap(url, 420)
+                        } catch (_: Exception) {
+                            pairingError = "Failed to generate QR code."
+                            null
+                        }
+                    }
+                }
+                onDispose {
+                    pairingServer?.stop()
+                    pairingServer = null
+                }
+            }
+
             AlertDialog(
-                onDismissRequest = { showUrlDialog = false },
+                onDismissRequest = {
+                    pairingServer?.stop()
+                    showUrlDialog = false
+                },
                 title = {
                     Text(
-                        "Configure Playlist",
+                        if (showQrPairing) "Scan with Phone" else "Configure Playlist",
                         color = OmniGlass.TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = if (isCompact) 18.sp else 20.sp
@@ -1383,50 +1435,105 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                 },
                 text = {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                     ) {
-                        Text(
-                            "Enter live M3U or M3U8 link for OmniTV:",
-                            color = OmniGlass.TextSecondary,
-                            fontSize = if (isCompact) 12.sp else 13.sp
-                        )
-                        OutlinedTextField(
-                            value = draftUrl,
-                            onValueChange = { draftUrl = it },
-                            placeholder = { Text("https://example.com/playlist.m3u") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedBorderColor = OmniGlass.AccentNeon,
-                                unfocusedBorderColor = Color(0x33FFFFFF),
-                                focusedContainerColor = Color(0x22FFFFFF),
-                                unfocusedContainerColor = Color(0x11FFFFFF)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (showQrPairing) {
+                            val bmp = qrBitmap
+                            if (bmp != null) {
+                                androidx.compose.foundation.Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "QR code for playlist setup",
+                                    modifier = Modifier
+                                        .size(200.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White)
+                                        .padding(8.dp)
+                                )
+                            }
+                            if (pairingUrlText != null && pairingError == null) {
+                                Text(
+                                    "Scan QR or open on phone (same Wi-Fi):\n${pairingUrlText}",
+                                    color = OmniGlass.TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            if (pairingError != null) {
+                                Text(
+                                    pairingError ?: "",
+                                    color = Color(0xFFFF6B6B),
+                                    fontSize = 13.sp
+                                )
+                            }
+                        } else {
+                            Text(
+                                "Enter live M3U or M3U8 link for OmniTV:",
+                                color = OmniGlass.TextSecondary,
+                                fontSize = if (isCompact) 12.sp else 13.sp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = draftUrl,
+                                onValueChange = { draftUrl = it },
+                                placeholder = { Text("https://example.com/playlist.m3u") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedBorderColor = OmniGlass.AccentNeon,
+                                    unfocusedBorderColor = Color(0x33FFFFFF),
+                                    focusedContainerColor = Color(0x22FFFFFF),
+                                    unfocusedContainerColor = Color(0x11FFFFFF)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (isTvDevice) {
+                                OutlinedButton(
+                                    onClick = { showQrPairing = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Enter using phone", color = OmniGlass.AccentNeon, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 },
                 confirmButton = {
-                    Button(
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = OmniGlass.AccentNeon),
-                        onClick = {
-                            val target = draftUrl.trim()
-                            playlistUrl = target
-                            showUrlDialog = false
-                            loadM3u(target)
+                    if (showQrPairing) {
+                        Button(
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = OmniGlass.AccentNeon),
+                            onClick = {
+                                showQrPairing = false
+                            }
+                        ) {
+                            Text("Manual Entry", color = OmniGlass.TextDark, fontWeight = FontWeight.Bold)
                         }
-                    ) {
-                        Text("Connect", color = OmniGlass.TextDark, fontWeight = FontWeight.Bold)
+                    } else {
+                        Button(
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = OmniGlass.AccentNeon),
+                            onClick = {
+                                val target = draftUrl.trim()
+                                playlistUrl = target
+                                showUrlDialog = false
+                                loadM3u(target)
+                            }
+                        ) {
+                            Text("Connect", color = OmniGlass.TextDark, fontWeight = FontWeight.Bold)
+                        }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showUrlDialog = false }) {
+                    TextButton(onClick = {
+                        pairingServer?.stop()
+                        showUrlDialog = false
+                    }) {
                         Text("Cancel", color = OmniGlass.TextSecondary)
                     }
                 },
