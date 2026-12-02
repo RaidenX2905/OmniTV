@@ -1383,6 +1383,21 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
             var pairingError by remember { mutableStateOf<String?>(null) }
             var pairingServer by remember { mutableStateOf<app.omnitv.pairing.LocalPairingServer?>(null) }
 
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, pairingServer) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                        pairingServer?.stop()
+                        pairingServer = null
+                        showQrPairing = false
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+
             DisposableEffect(showQrPairing, qrRetryCount) {
                 if (showQrPairing) {
                     pairingError = null
@@ -1445,8 +1460,13 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                             .verticalScroll(rememberScrollState())
                     ) {
                         if (pendingPhoneUrl != null) {
+                            val maskedUrl = remember(pendingPhoneUrl) {
+                                val raw = pendingPhoneUrl.orEmpty()
+                                val noUserInfo = raw.replace(Regex("://[^/@]+@"), "://***@")
+                                noUserInfo.replace(Regex("([?&][^=]+)=([^&]+)"), "$1=***")
+                            }
                             Text(
-                                "Received playlist URL from phone:\n${pendingPhoneUrl}\n\nLoad this playlist on TV?",
+                                "Received playlist URL from phone:\n$maskedUrl\n\nLoad this playlist on TV?",
                                 color = OmniGlass.TextSecondary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.fillMaxWidth()

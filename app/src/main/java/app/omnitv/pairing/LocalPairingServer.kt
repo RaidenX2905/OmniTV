@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LocalPairingServer(
     private val scope: CoroutineScope,
     private val expiryMs: Long = 5 * 60 * 1000L,
+    private val callbackDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main,
     private val onUrlReceived: (String) -> Unit,
     private val onExpired: () -> Unit,
     private val onError: (String) -> Unit
@@ -105,7 +106,7 @@ class LocalPairingServer(
                 delay(expiryMs)
                 if (!isStopped) {
                     stop()
-                    scope.launch(Dispatchers.Main) { onExpired() }
+                    scope.launch(callbackDispatcher) { onExpired() }
                 }
             }
 
@@ -140,6 +141,24 @@ class LocalPairingServer(
         }
     }
 
+    private fun readBoundedLine(input: java.io.InputStream, maxLen: Int): String? {
+        val buf = java.io.ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (buf.size() == 0) null else buf.toString(Charsets.UTF_8.name())
+            }
+            if (b == '\n'.code) break
+            if (b != '\r'.code) {
+                if (buf.size() >= maxLen) {
+                    throw java.io.IOException("Line exceeds $maxLen bytes")
+                }
+                buf.write(b)
+            }
+        }
+        return buf.toString(Charsets.UTF_8.name())
+    }
+
     private fun handleClient(client: Socket) {
         activeSockets.add(client)
         try {
@@ -150,12 +169,13 @@ class LocalPairingServer(
                     sendResponse(sock, 429, "text/plain", "Too many requests.")
                     return
                 }
-                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-                val requestLine = reader.readLine() ?: return
-                if (requestLine.length > MAX_HEADER_LINE_LEN) {
+                val input = sock.getInputStream()
+                val requestLine = try {
+                    readBoundedLine(input, MAX_HEADER_LINE_LEN)
+                } catch (_: java.io.IOException) {
                     sendResponse(sock, 413, "text/plain", "Request line too long.")
                     return
-                }
+                } ?: return
                 val parts = requestLine.split(" ")
                 if (parts.size < 2) return
                 val method = parts[0].uppercase()
@@ -164,11 +184,16 @@ class LocalPairingServer(
                 var contentLength = 0
                 var headerCount = 0
                 while (true) {
-                    val header = reader.readLine() ?: break
+                    val header = try {
+                        readBoundedLine(input, MAX_HEADER_LINE_LEN)
+                    } catch (_: java.io.IOException) {
+                        sendResponse(sock, 413, "text/plain", "Headers too large.")
+                        return
+                    } ?: break
                     if (header.isEmpty()) break
                     headerCount++
-                    if (headerCount > MAX_HEADERS || header.length > MAX_HEADER_LINE_LEN) {
-                        sendResponse(sock, 413, "text/plain", "Headers too large.")
+                    if (headerCount > MAX_HEADERS) {
+                        sendResponse(sock, 413, "text/plain", "Too many headers.")
                         return
                     }
                     if (header.startsWith("Content-Length:", ignoreCase = true)) {
@@ -193,14 +218,14 @@ class LocalPairingServer(
                         sendResponse(sock, 413, "text/plain", "Request too large or empty.")
                         return
                     }
-                    val buf = CharArray(contentLength)
+                    val buf = ByteArray(contentLength)
                     var read = 0
                     while (read < contentLength) {
-                        val r = reader.read(buf, read, contentLength - read)
+                        val r = input.read(buf, read, contentLength - read)
                         if (r == -1) break
                         read += r
                     }
-                    val body = String(buf, 0, read)
+                    val body = String(buf, 0, read, Charsets.UTF_8)
                     val params = parseFormBody(body)
                     if (params["token"] != token) {
                         sendResponse(sock, 403, "text/plain", "Invalid pairing token.")
@@ -219,8 +244,10 @@ class LocalPairingServer(
                     sendResponse(sock, 200, "text/html; charset=utf-8",
                         "<!doctype html><html><body style='font-family:sans-serif;background:#111;color:#fff;text-align:center;padding:40px'><h2>Sent to OmniTV</h2><p>Confirm on your TV screen.</p></body></html>")
                     stop()
-                    scope.launch(Dispatchers.Main) {
-                        onUrlReceived(submittedUrl)
+                    scope.launch(callbackDispatcher) {
+                        if (!isStopped || consumed.get()) {
+                            onUrlReceived(submittedUrl)
+                        }
                     }
                 } else {
                     sendResponse(sock, 404, "text/plain", "Not found")

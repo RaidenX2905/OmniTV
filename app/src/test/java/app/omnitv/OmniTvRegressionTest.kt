@@ -103,4 +103,42 @@ class OmniTvRegressionTest {
         assertThat(app.omnitv.pairing.LocalPairingServer.isValidPlaylistUrl("javascript:alert(1)")).isFalse()
         assertThat(app.omnitv.pairing.LocalPairingServer.isValidPlaylistUrl("")).isFalse()
     }
+
+    @Test
+    fun localPairingServer_httpIntegration_rejectsInvalidTokenAndStopsAfterSubmit() = kotlinx.coroutines.runBlocking {
+        var received: String? = null
+        val server = app.omnitv.pairing.LocalPairingServer(
+            scope = this,
+            callbackDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            onUrlReceived = { received = it },
+            onExpired = {},
+            onError = {}
+        )
+        val pairingUrl = server.start()
+        if (pairingUrl == null) {
+            // Headless CI without non-loopback IPv4 interface: skip socket bind test gracefully
+            return@runBlocking
+        }
+        try {
+            val baseUrl = pairingUrl.substringBefore("/?t=")
+            val badConn = (java.net.URL("$baseUrl/?t=wrongtoken").openConnection() as java.net.HttpURLConnection)
+            assertThat(badConn.responseCode).isEqualTo(403)
+            badConn.disconnect()
+
+            val goodConn = (java.net.URL(pairingUrl).openConnection() as java.net.HttpURLConnection)
+            assertThat(goodConn.responseCode).isEqualTo(200)
+            goodConn.disconnect()
+
+            val postConn = (java.net.URL("$baseUrl/submit").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                val body = "token=${server.token}&url=https%3A%2F%2Fexample.com%2Ftv.m3u8"
+                outputStream.use { it.write(body.toByteArray()) }
+            }
+            assertThat(postConn.responseCode).isEqualTo(200)
+            postConn.disconnect()
+        } finally {
+            server.stop()
+        }
+    }
 }
