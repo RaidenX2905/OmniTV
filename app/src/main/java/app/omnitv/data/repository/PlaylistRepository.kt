@@ -57,7 +57,11 @@ class PlaylistRepository(
         }
     }
 
-    suspend fun fetchAndParse(url: String, forceRefresh: Boolean = false): M3uParser.Result =
+    suspend fun fetchAndParse(
+        url: String,
+        forceRefresh: Boolean = false,
+        retriedAfter304: Boolean = false
+    ): M3uParser.Result =
         withContext(Dispatchers.IO) {
             cancelPending()
             val trimmedUrl = url.trim()
@@ -90,9 +94,12 @@ class PlaylistRepository(
                     if (cached != null) {
                         return@withContext cached
                     }
-                    // HTTP 304 but cache missing or corrupt: clear validators and do unconditional refresh
+                    if (retriedAfter304) {
+                        throw IOException("HTTP 304 with missing cache")
+                    }
+                    // HTTP 304 but cache missing or corrupt: clear validators and do one unconditional refresh
                     prefs.edit().remove("etag_$key").remove("lastmod_$key").apply()
-                    return@withContext fetchAndParse(trimmedUrl, forceRefresh = true)
+                    return@withContext fetchAndParse(trimmedUrl, forceRefresh = true, retriedAfter304 = true)
                 }
 
                 if (!resp.isSuccessful) {
@@ -103,45 +110,46 @@ class PlaylistRepository(
                 val tmpFile = File(cacheDir, "$key.m3u.tmp")
                 var totalBytes = 0L
 
-                body.byteStream().use { input ->
-                    tmpFile.outputStream().use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            totalBytes += read
-                            if (totalBytes > MAX_PLAYLIST_BYTES) {
-                                tmpFile.delete()
-                                throw IOException("Playlist exceeds ${MAX_PLAYLIST_BYTES / (1024 * 1024)}MB limit")
+                try {
+                    body.byteStream().use { input ->
+                        tmpFile.outputStream().use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                totalBytes += read
+                                if (totalBytes > MAX_PLAYLIST_BYTES) {
+                                    throw IOException("Playlist exceeds ${MAX_PLAYLIST_BYTES / (1024 * 1024)}MB limit")
+                                }
+                                output.write(buffer, 0, read)
                             }
-                            output.write(buffer, 0, read)
                         }
                     }
-                }
 
-                val parsed = tmpFile.inputStream().use { M3uParser.parse(it, 1L) }
-                if (parsed.channels.isEmpty()) {
-                    tmpFile.delete()
-                    throw IOException("No valid channels found in playlist")
-                }
+                    val parsed = tmpFile.inputStream().use { M3uParser.parse(it, 1L) }
+                    if (parsed.channels.isEmpty()) {
+                        throw IOException("No valid channels found in playlist")
+                    }
 
-                // Atomic move after successful validation
-                if (cacheFile.exists()) cacheFile.delete()
-                if (!tmpFile.renameTo(cacheFile)) {
-                    tmpFile.copyTo(cacheFile, overwrite = true)
-                    tmpFile.delete()
-                }
+                    // Atomic move after successful validation
+                    if (cacheFile.exists()) cacheFile.delete()
+                    if (!tmpFile.renameTo(cacheFile)) {
+                        tmpFile.copyTo(cacheFile, overwrite = true)
+                    }
 
-                val newEtag = resp.header("ETag")
-                val newLastMod = resp.header("Last-Modified")
-                prefs.edit().apply {
-                    if (!newEtag.isNullOrBlank()) putString("etag_$key", newEtag) else remove("etag_$key")
-                    if (!newLastMod.isNullOrBlank()) putString("lastmod_$key", newLastMod) else remove("lastmod_$key")
-                    apply()
-                }
+                    val newEtag = resp.header("ETag")
+                    val newLastMod = resp.header("Last-Modified")
+                    prefs.edit().apply {
+                        if (!newEtag.isNullOrBlank()) putString("etag_$key", newEtag) else remove("etag_$key")
+                        if (!newLastMod.isNullOrBlank()) putString("lastmod_$key", newLastMod) else remove("lastmod_$key")
+                        apply()
+                    }
 
-                pruneOldCacheFiles(keepFile = cacheFile)
-                parsed
+                    pruneOldCacheFiles(keepFile = cacheFile)
+                    parsed
+                } finally {
+                    if (tmpFile.exists()) tmpFile.delete()
+                }
             }
         }
 

@@ -356,6 +356,10 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
         java.security.MessageDigest.getInstance("MD5")
             .digest(url.trim().toByteArray())
             .joinToString("") { "%02x".format(it) }
+    val playlistRepository = remember(okHttpClient) {
+        app.omnitv.data.repository.PlaylistRepository(context, okHttpClient, prefs)
+    }
+    var playlistLoadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun playlistCacheFileFor(url: String): File =
         File(context.cacheDir, "playlist_${playlistKeyFor(url)}.m3u")
@@ -371,11 +375,14 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
             showUrlDialog = true
             return
         }
+        playlistLoadJob?.cancel()
+        playlistRepository.cancelPending()
         if (!isInitialCached) {
             isLoadingPlaylist = true
             playlistLoadError = null
         }
         coroutineScope.launch {
+        playlistLoadJob = coroutineScope.launch {
             try {
                 val parsedChannels = withContext(Dispatchers.IO) {
                     val key = playlistKeyFor(urlStr)
@@ -430,6 +437,7 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                         throw java.io.IOException("HTTP $responseCode from server")
                     }
                 }
+                val parsedChannels = playlistRepository.fetchAndParse(urlStr).channels
                 if (parsedChannels.isNotEmpty()) {
                     channels = parsedChannels
                     playlistLoadError = null
@@ -449,7 +457,11 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                     if (channels.isEmpty()) {
                         playlistLoadError = "Playlist contains 0 playable channels."
                     }
+                } else if (channels.isEmpty()) {
+                    playlistLoadError = "Playlist contains 0 playable channels."
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (channels.isEmpty()) {
                     playlistLoadError = e.localizedMessage ?: "Failed to load playlist"
@@ -482,7 +494,17 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                             }
                         }
                     } catch (_: Exception) {}
+            val cachedRes = playlistRepository.loadFromCache(playlistUrl)
+            if (cachedRes != null && cachedRes.channels.isNotEmpty()) {
+                channels = cachedRes.channels
+                val savedChannelUrl = prefs.getString("last_channel_url", null)
+                val targetIdx = if (savedChannelUrl != null) {
+                    val found = cachedRes.channels.indexOfFirst { it.streamUrl == savedChannelUrl }
+                    if (found >= 0) found else prefs.getInt("last_channel_index", 0).coerceIn(cachedRes.channels.indices)
+                } else {
+                    prefs.getInt("last_channel_index", 0).coerceIn(cachedRes.channels.indices)
                 }
+                activeChannelIndex = targetIdx
             }
             // Background sync/refresh
             loadM3u(playlistUrl, isInitialCached = channels.isNotEmpty())
