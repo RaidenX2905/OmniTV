@@ -116,15 +116,21 @@ class MainActivity : ComponentActivity() {
     // PiP by default on home/back — phones & tablets only (Android TV does not support PiP)
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!isAndroidTv) {
+        if (!isAndroidTv && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
             enterPictureInPictureMode(createPipParams())
         }
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (!isAndroidTv) {
+        if (!isAndroidTv && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
             enterPictureInPictureMode(createPipParams())
         } else {
+            @Suppress("DEPRECATION")
             super.onBackPressed()
         }
     }
@@ -132,6 +138,7 @@ class MainActivity : ComponentActivity() {
     private val isAndroidTv: Boolean
         get() = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
 
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.O)
     private fun createPipParams(): PictureInPictureParams {
         val ratio = Rational(16, 9)
         return PictureInPictureParams.Builder()
@@ -269,7 +276,7 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                     .setForceLowestBitrate(false)
                     .setAllowVideoMixedMimeTypeAdaptiveness(true)
                     .setAllowVideoNonSeamlessAdaptiveness(true)
-                    .setMaxVideoSizeToViewport(context)
+                    .setViewportSizeToPhysicalDisplaySize(context, true)
             )
         }
     }
@@ -391,7 +398,7 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                         M3uParser.parse(cacheFile.inputStream(), 1L).channels
                     } else if (responseCode in 200..299) {
                         // Check content-length header if provided (max 40 MB)
-                        val contentLength = conn.contentLengthLong
+                        val contentLength = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
                         if (contentLength > 40 * 1024 * 1024) {
                             throw IllegalStateException("Playlist exceeds 40MB limit")
                         }

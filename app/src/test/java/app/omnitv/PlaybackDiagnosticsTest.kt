@@ -35,21 +35,21 @@ class PlaybackDiagnosticsTest {
 
         val eventTime = createDummyEventTime()
 
-        // Transition to buffering
+        // Initial buffering before first frame should NOT count as rebuffer
         diag.onPlaybackStateChanged(eventTime, Player.STATE_BUFFERING)
-        assertEquals(1, diag.rebufferCount)
+        assertEquals(0, diag.rebufferCount)
 
-        // Sleep briefly to simulate buffer duration
         Thread.sleep(20)
-
-        // Transition to ready
         diag.onPlaybackStateChanged(eventTime, Player.STATE_READY)
-        assertTrue(diag.totalBufferingTimeMs >= 15)
+        diag.onRenderedFirstFrame(eventTime, Any(), 0L)
         assertTrue(diag.startupTimeMs >= 15)
 
-        // Second rebuffer event
+        // Post-first-frame buffering counts as rebuffer
         diag.onPlaybackStateChanged(eventTime, Player.STATE_BUFFERING)
-        assertEquals(2, diag.rebufferCount)
+        assertEquals(1, diag.rebufferCount)
+        Thread.sleep(20)
+        diag.onPlaybackStateChanged(eventTime, Player.STATE_READY)
+        assertTrue(diag.totalBufferingTimeMs >= 15)
     }
 
     @Test
@@ -85,6 +85,7 @@ class PlaybackDiagnosticsTest {
         diag.startSession()
 
         val eventTime = createDummyEventTime()
+        diag.onRenderedFirstFrame(eventTime, Any(), 0L)
         diag.onPlaybackStateChanged(eventTime, Player.STATE_BUFFERING)
         assertEquals(1, diag.rebufferCount)
 

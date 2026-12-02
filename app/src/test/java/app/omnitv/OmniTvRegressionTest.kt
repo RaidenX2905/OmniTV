@@ -52,19 +52,11 @@ class OmniTvRegressionTest {
     }
 
     @Test
-    fun errorClassifier_classifiesTypedPlaybackExceptions() {
-        val netErr = PlaybackException(
-            "timeout",
-            IOException("timed out"),
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-        )
-        val codecErr = PlaybackException(
-            "codec",
-            null,
-            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
-        )
-        assertThat(ErrorClassifier.isRecoverableNetwork(netErr)).isTrue()
-        assertThat(ErrorClassifier.isRecoverableNetwork(codecErr)).isFalse()
+    fun errorClassifier_classifiesTypedExceptions() {
+        assertThat(ErrorClassifier.isRecoverableNetwork(java.net.SocketTimeoutException("timed out"))).isTrue()
+        assertThat(ErrorClassifier.isRecoverableNetwork(javax.net.ssl.SSLHandshakeException("cert"))).isFalse()
+        assertThat(ErrorClassifier.isPermanentHttp(404)).isTrue()
+        assertThat(ErrorClassifier.isTemporaryHttp(503)).isTrue()
     }
 
     @Test

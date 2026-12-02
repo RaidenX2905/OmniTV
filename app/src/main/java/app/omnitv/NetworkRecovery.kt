@@ -23,6 +23,7 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.math.min
 import kotlin.random.Random
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object ErrorClassifier {
     fun isRecoverableNetwork(t: Throwable): Boolean {
         if (t is PlaybackException) {
