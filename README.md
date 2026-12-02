@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/omnitv-icon-rounded.png" alt="OmniTV Logo" width="120" />
+</p>
+
 # OmniTV
 
 Lightweight, fast IPTV player for Android phones, tablets, and Android TV (minSdk 23, targetSdk 35) built with Kotlin, Jetpack Compose, and AndroidX Media3.
