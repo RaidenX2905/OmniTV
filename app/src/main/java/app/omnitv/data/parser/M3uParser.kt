@@ -63,21 +63,20 @@ object M3uParser {
         var rank = 100 // default SD / base
         var label = ""
 
-        val upper = name.uppercase()
         when {
-            upper.contains("4K") || upper.contains("UHD") -> {
+            name.contains("4K", ignoreCase = true) || name.contains("UHD", ignoreCase = true) -> {
                 rank = 500
                 label = "4K"
             }
-            upper.contains("FHD") || upper.contains("1080P") -> {
+            name.contains("FHD", ignoreCase = true) || name.contains("1080P", ignoreCase = true) -> {
                 rank = 400
                 label = "FHD"
             }
-            upper.contains("HD") || upper.contains("720P") -> {
+            name.contains("HD", ignoreCase = true) || name.contains("720P", ignoreCase = true) -> {
                 rank = 300
                 label = "HD"
             }
-            upper.contains("SD") || upper.contains("576P") || upper.contains("480P") -> {
+            name.contains("SD", ignoreCase = true) || name.contains("576P", ignoreCase = true) || name.contains("480P", ignoreCase = true) -> {
                 rank = 200
                 label = "SD"
             }

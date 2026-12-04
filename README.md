@@ -23,3 +23,11 @@ Lightweight, fast IPTV player for Android phones, tablets, and Android TV (minSd
 ```
 
 Release APK output: `app/build/outputs/apk/release/app-release.apk` (~3.6 MB, R8 + resource shrinking enabled).
+
+---
+
+## v1.0.7 Performance & Build
+
+- **Zero-Allocation Quality Parsing**: Eliminated per-channel `uppercase()` string allocations in `M3uParser`.
+- **Release APK**: `OmniTV-v1.0.7.apk` (**3.6 MiB**, R8-minified)
+- **Verification**: `./gradlew testDebugUnitTest assembleRelease` passing.
