@@ -111,30 +111,58 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var prefs: SharedPreferences
 
-    override fun onStart() { super.onStart(); window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-    override fun onStop() { super.onStop(); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    override fun onStart() {
+        super.onStart()
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val player = activeExoPlayer
+        if (player != null && player.playbackState == androidx.media3.common.Player.STATE_IDLE && !wasManuallyPaused) {
+            player.prepare()
+            player.play()
+        }
+    }
+    override fun onStop() {
+        super.onStop()
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val inPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip) {
+            activeExoPlayer?.pause()
+        }
+    }
 
-    // PiP by default on home/back — phones & tablets only (Android TV does not support PiP)
+    // PiP on Home / Swipe-up ONLY — phones & tablets only (Android TV does not support PiP)
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!isAndroidTv && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+        if (isAndroidTv) return
+        val player = activeExoPlayer
+        if (player == null || !player.isPlaying) return
+
+        val canPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
             packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
-            enterPictureInPictureMode(createPipParams())
+        if (canPip) {
+            try {
+                if (!enterPictureInPictureMode(createPipParams())) {
+                    player.pause()
+                }
+            } catch (_: Exception) {
+                player.pause()
+            }
+        } else {
+            player.pause()
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (!isAndroidTv && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
-            enterPictureInPictureMode(createPipParams())
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (!isInPictureInPictureMode && lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED) {
+            activeExoPlayer?.stop()
         }
     }
+
+    internal var activeExoPlayer: androidx.media3.exoplayer.ExoPlayer? = null
+    internal var wasManuallyPaused: Boolean = false
 
     private val isAndroidTv: Boolean
         get() = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
@@ -343,6 +371,7 @@ fun OmniTvPlayerApp(prefs: SharedPreferences) {
                 playWhenReady = true
                 repeatMode = Player.REPEAT_MODE_OFF
                 addAnalyticsListener(diagnostics)
+                (context as? MainActivity)?.activeExoPlayer = this
             }
     }
 
